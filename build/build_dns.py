@@ -11,12 +11,11 @@ from common import (
     Merger,
     MergeStats,
     SourceSpec,
-    apply_dns_output_exclusions,
-    fetch_first_validated,
     fetch_validated_source,
     fetch_with_cache,
     log_source_summary,
     month_urls_utc,
+    optimize_dns_rules,
     print_build_summary,
     write_filter_atomic,
     MIN_OUTPUT_RULES_DNS,
@@ -25,28 +24,10 @@ from common import (
 OUTPUT = ROOT / "dns" / "filter.txt"
 BLOCKER_CACHE = ROOT / "sources" / "280blocker_dns.cache.txt"
 
-ADGUARD_DNS_CANDIDATES: list[SourceSpec] = [
-    SourceSpec(
-        "AdGuard DNS filter (#15)",
-        "https://filters.adtidy.org/extension/chromium/filters/15.txt",
-        min_parsed_rules=10_000,
-    ),
-    SourceSpec(
-        "AdGuard DNS filter (#15, AdGuardSDNSFilter mirror)",
-        "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
-        min_parsed_rules=10_000,
-    ),
-    SourceSpec(
-        "AdGuard DNS filter (#15, FiltersRegistry mirror)",
-        "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_15_DnsFilter/filter.txt",
-        min_parsed_rules=10_000,
-    ),
-]
-
 HAGEZI_SOURCE = SourceSpec(
     "HaGeZi Multi PRO",
     "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
-    min_parsed_rules=10_000,
+    min_parsed_rules=50_000,
 )
 
 BLOCKER_MIN_RULES = 500
@@ -55,11 +36,6 @@ BLOCKER_MIN_RULES = 500
 def merge() -> tuple[list[str], list[str], MergeStats, int]:
     merger = Merger()
     sources = []
-
-    adguard = fetch_first_validated(ADGUARD_DNS_CANDIDATES, keep_exceptions=False)
-    log_source_summary(adguard)
-    sources.append(adguard)
-    merger.add_source(adguard)
 
     hagezi = fetch_validated_source(HAGEZI_SOURCE, keep_exceptions=False)
     log_source_summary(hagezi)
@@ -77,22 +53,26 @@ def merge() -> tuple[list[str], list[str], MergeStats, int]:
     sources.append(blocker)
     merger.add_source(blocker)
 
-    rules, excluded = apply_dns_output_exclusions(merger.rules)
-    merger.log.append(f"DNS output exclusions: {excluded}")
-    return rules, merger.log, MergeStats(sources=sources), merger.duplicates_removed
+    rules, opt = optimize_dns_rules(merger.rules)
+    merger.log.append(f"DNS $badfilter resolved: {opt['badfilter_removed']}")
+    merger.log.append(f"DNS invalid/non-DNS rules removed: {opt['invalid_removed']}")
+    merger.log.append(f"DNS output exclusions: {opt['excluded']}")
+    merger.log.append(f"DNS redundant subdomains pruned: {opt['subdomains_pruned']}")
+    total_dupes = merger.duplicates_removed + opt["normalized_dupes_removed"]
+    return rules, merger.log, MergeStats(sources=sources), total_dupes
 
 
 def main() -> int:
     try:
         rules, log, stats, dupes = merge()
-        log.append(f"Duplicates removed (exact match): {dupes}")
+        log.append(f"Duplicates removed: {dupes}")
         log.append(f"Total rules: {len(rules)}")
         result = write_filter_atomic(
             OUTPUT,
             FilterMeta(
                 "Personal merged DNS filter",
-                "AdGuard #15 + HaGeZi Multi PRO + 280blocker domain_ag "
-                "(exact-match dedupe; @@ exceptions excluded)",
+                "HaGeZi Multi PRO + 280blocker domain_ag "
+                "(DNS-optimized, subdomain-pruned; @@ exceptions excluded)",
             ),
             rules,
             stats.sources,

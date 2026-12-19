@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .venv/
+dns/filter.txt
+sources/280blocker_dns.cache.txt

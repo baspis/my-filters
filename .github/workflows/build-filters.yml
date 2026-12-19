@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: build-filters-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-progress: true
 
 permissions:
   contents: write
@@ -27,6 +27,22 @@ jobs:
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
 
+      - name: Restore previous DNS artifacts from dist branch
+        run: |
+          mkdir -p dns sources /tmp/prev-dist
+          if git fetch --depth=1 origin dist 2>/dev/null; then
+            if git show origin/dist:dns/filter.txt > dns/filter.txt 2>/dev/null; then
+              cp dns/filter.txt /tmp/prev-dist/filter.txt
+            else
+              rm -f dns/filter.txt
+            fi
+            if git show origin/dist:sources/280blocker_dns.cache.txt > sources/280blocker_dns.cache.txt 2>/dev/null; then
+              cp sources/280blocker_dns.cache.txt /tmp/prev-dist/280blocker_dns.cache.txt
+            else
+              rm -f sources/280blocker_dns.cache.txt
+            fi
+          fi
+
       - name: Build DNS filter
         id: dns
         run: python3 build/build_dns.py 2> dns-build.log | tee -a dns-build.log
@@ -35,35 +51,72 @@ jobs:
         id: ad
         run: python3 build/build_ad.py 2> ad-build.log | tee -a ad-build.log
 
+      - name: Publish DNS filter to single-commit dist branch
+        id: publish_dns
+        run: |
+          dns_changed=no
+          if [ ! -f /tmp/prev-dist/filter.txt ] || ! cmp -s dns/filter.txt /tmp/prev-dist/filter.txt; then
+            dns_changed=yes
+          elif [ -f sources/280blocker_dns.cache.txt ] && { [ ! -f /tmp/prev-dist/280blocker_dns.cache.txt ] || ! cmp -s sources/280blocker_dns.cache.txt /tmp/prev-dist/280blocker_dns.cache.txt; }; then
+            dns_changed=yes
+          fi
+          echo "changed=${dns_changed}" >> "$GITHUB_OUTPUT"
+
+          if [ "$dns_changed" = "no" ]; then
+            echo "DNS output unchanged; skipping dist branch push"
+            exit 0
+          fi
+
+          DIST_DIR=/tmp/dist-publish
+          rm -rf "$DIST_DIR"
+          mkdir -p "$DIST_DIR/dns" "$DIST_DIR/sources"
+          cp dns/filter.txt "$DIST_DIR/dns/filter.txt"
+          cp dns/README.md "$DIST_DIR/dns/README.md"
+          if [ -f sources/280blocker_dns.cache.txt ]; then
+            cp sources/280blocker_dns.cache.txt "$DIST_DIR/sources/280blocker_dns.cache.txt"
+          fi
+
+          git -C "$DIST_DIR" init -b dist
+          git -C "$DIST_DIR" config user.name "github-actions[bot]"
+          git -C "$DIST_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$DIST_DIR" add dns/filter.txt dns/README.md
+          if [ -f "$DIST_DIR/sources/280blocker_dns.cache.txt" ]; then
+            git -C "$DIST_DIR" add sources/280blocker_dns.cache.txt
+          fi
+          git -C "$DIST_DIR" commit -m "chore: rebuild merged dns filter"
+          git fetch "$DIST_DIR" dist:refs/heads/dist --force
+          git push --force origin refs/heads/dist:refs/heads/dist
+
       - name: Job summary
         run: |
           {
             echo "## Filter build"
             echo ""
-            echo "### DNS"
+            echo "### DNS (dist branch)"
             grep -E '^(OK:|SUMMARY:|ERROR:)' dns-build.log || true
+            echo "**dist changed:** ${{ steps.publish_dns.outputs.changed }}"
             echo ""
-            echo "### Ad"
+            echo "### Ad (main branch)"
             grep -E '^(OK:|SUMMARY:|ERROR:)' ad-build.log || true
             echo ""
-            if git diff --quiet dns/filter.txt ad/filter.txt; then
-              echo "**Output changed:** no"
+            if git diff --quiet ad/filter.txt sources/280blocker_ad.cache.txt; then
+              echo "**main changed:** no"
             else
-              echo "**Output changed:** yes"
+              echo "**main changed:** yes"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Commit and push if changed
+      - name: Commit and push ad filter to main if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dns/filter.txt ad/filter.txt
-          for f in sources/280blocker_dns.cache.txt sources/280blocker_ad.cache.txt; do
-            [ -f "$f" ] && git add "$f"
-          done
+          git add ad/filter.txt
+          if [ -f sources/280blocker_ad.cache.txt ]; then
+            git add sources/280blocker_ad.cache.txt
+          fi
           if git diff --staged --quiet; then
-            echo "No changes to commit"
+            echo "No ad filter changes to commit on main"
             exit 0
           fi
-          git commit -m "chore: rebuild merged dns and ad filters"
+          git commit -m "chore: rebuild ad filter"
           git push

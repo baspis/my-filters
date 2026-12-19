@@ -54,6 +54,9 @@ DNS_OUTPUT_EXCLUDED_RULES: frozenset[str] = frozenset(
     }
 )
 
+SIMPLE_DNS_DOMAIN_RE = re.compile(r"^\|\|([A-Za-z0-9_.-]+)\^$")
+URL_OR_PORT_REGEX_RE = re.compile(r"(?:https?\\?:|\\?/\\?/|:\\?\(|:\\d|:\d)")
+
 
 @dataclass(frozen=True)
 class SourceSpec:
@@ -195,6 +198,119 @@ def apply_dns_output_exclusions(rules: list[str]) -> tuple[list[str], int]:
             continue
         kept.append(rule)
     return kept, excluded
+
+
+def normalize_dns_rule(rule: str) -> str:
+    """Lowercase simple ||domain^ DNS rules and strip stray trailing dot."""
+    m = SIMPLE_DNS_DOMAIN_RE.match(rule)
+    if not m:
+        return rule
+    domain = m.group(1).lower().rstrip(".")
+    return f"||{domain}^"
+
+
+def is_valid_dns_rule(rule: str) -> bool:
+    """Reject non-DNS URL/path/port rules that cannot match DNS queries."""
+    if not rule:
+        return False
+    # Regex rule: /pattern/ (optionally with $modifiers)
+    if rule.startswith("/"):
+        if URL_OR_PORT_REGEX_RE.search(rule):
+            return False
+        return True
+    # Strip optional $modifiers for pattern inspection
+    pattern = rule.split("$", 1)[0]
+    if "://" in pattern:
+        return False
+    if "/" in pattern:
+        return False
+    return True
+
+
+def resolve_badfilter_rules(rules: list[str]) -> tuple[list[str], int]:
+    """Resolve $badfilter directives at build time by dropping both directive and target."""
+    disabled: set[str] = set()
+    non_badfilter: list[str] = []
+    removed = 0
+    for rule in rules:
+        if "$" in rule:
+            base, mods_str = rule.split("$", 1)
+            mods = [m.strip() for m in mods_str.split(",") if m.strip()]
+            if "badfilter" in mods:
+                other_mods = [m for m in mods if m != "badfilter"]
+                target = f"{base}${','.join(other_mods)}" if other_mods else base
+                disabled.add(target)
+                disabled.add(normalize_dns_rule(target))
+                removed += 1
+                continue
+        non_badfilter.append(rule)
+
+    if not disabled:
+        return non_badfilter, removed
+
+    kept: list[str] = []
+    for rule in non_badfilter:
+        if rule in disabled or normalize_dns_rule(rule) in disabled:
+            removed += 1
+            continue
+        kept.append(rule)
+    return kept, removed
+
+
+def prune_redundant_subdomains(rules: list[str]) -> tuple[list[str], int]:
+    """Drop ||sub.example.com^ when parent ||example.com^ is already blocked."""
+    blocked_domains: set[str] = set()
+    for rule in rules:
+        m = SIMPLE_DNS_DOMAIN_RE.match(rule)
+        if m:
+            blocked_domains.add(m.group(1).lower().rstrip("."))
+
+    kept: list[str] = []
+    pruned = 0
+    for rule in rules:
+        m = SIMPLE_DNS_DOMAIN_RE.match(rule)
+        if m:
+            domain = m.group(1).lower().rstrip(".")
+            parts = domain.split(".")
+            covered = False
+            for i in range(1, len(parts)):
+                if ".".join(parts[i:]) in blocked_domains:
+                    covered = True
+                    break
+            if covered:
+                pruned += 1
+                continue
+        kept.append(rule)
+    return kept, pruned
+
+
+def optimize_dns_rules(rules: list[str]) -> tuple[list[str], dict[str, int]]:
+    """Optimize merged DNS rules while preserving blocking semantics.
+
+    Order is critical: exclusions run BEFORE subdomain pruning so excluding
+    a broad parent (e.g. ||rsc.cdn77.org^) preserves its specific subdomains.
+    """
+    rules, badfilter_removed = resolve_badfilter_rules(rules)
+
+    valid_rules: list[str] = []
+    invalid_removed = 0
+    for rule in rules:
+        if is_valid_dns_rule(rule):
+            valid_rules.append(normalize_dns_rule(rule))
+        else:
+            invalid_removed += 1
+
+    deduped_rules, normalized_dupes = dedupe_exact(valid_rules)
+    excluded_rules, excluded = apply_dns_output_exclusions(deduped_rules)
+    pruned_rules, subdomains_pruned = prune_redundant_subdomains(excluded_rules)
+
+    return pruned_rules, {
+        "badfilter_removed": badfilter_removed,
+        "invalid_removed": invalid_removed,
+        "normalized_dupes_removed": normalized_dupes,
+        "excluded": excluded,
+        "subdomains_pruned": subdomains_pruned,
+    }
 
 
 def dedupe_exact(rules: list[str]) -> tuple[list[str], int]:

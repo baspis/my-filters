@@ -21,10 +21,15 @@ from common import (  # noqa: E402
     extract_rules_from_filter_text,
     fetch_bytes,
     fetch_with_cache,
+    is_valid_dns_rule,
     month_urls_utc,
     month_ym_utc,
+    normalize_dns_rule,
+    optimize_dns_rules,
     parse_rules,
+    prune_redundant_subdomains,
     read_existing_rules,
+    resolve_badfilter_rules,
     validate_fetched_text,
     validate_output_body,
     write_filter_atomic,
@@ -90,6 +95,75 @@ class TestDnsOutputExclusions(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertNotIn("||rsc.cdn77.org^", out)
         self.assertIn("||1991482557.rsc.cdn77.org^", out)
+
+
+class TestDnsOptimization(unittest.TestCase):
+    def test_normalize_dns_rule(self) -> None:
+        self.assertEqual(normalize_dns_rule("||Example.COM^"), "||example.com^")
+        self.assertEqual(normalize_dns_rule("||Example.COM.^"), "||example.com^")
+        self.assertEqual(
+            normalize_dns_rule("||ads-*.Example.COM^"),
+            "||ads-*.Example.COM^",
+        )
+
+    def test_is_valid_dns_rule(self) -> None:
+        self.assertTrue(is_valid_dns_rule("||ads.example.com^"))
+        self.assertTrue(is_valid_dns_rule("||ads-*.example.com^"))
+        self.assertTrue(is_valid_dns_rule("||ads.example.com^$important"))
+        self.assertTrue(is_valid_dns_rule("/^ads\\d+\\.example\\.com$/"))
+        self.assertFalse(is_valid_dns_rule("://mine.torrent.pw^"))
+        self.assertFalse(is_valid_dns_rule("||example.com/ads.js"))
+        self.assertFalse(is_valid_dns_rule("/^https:\\/\\/a\\.example\\.com$/"))
+        self.assertFalse(is_valid_dns_rule("/^139\\.45\\.197\\.2:(80|443)$/"))
+
+    def test_resolve_badfilter_rules(self) -> None:
+        rules = [
+            "||good.example^",
+            "||evil.example^",
+            "||good.example^$badfilter",
+            "||other.example^$important",
+            "||other.example^$important,badfilter",
+        ]
+        out, removed = resolve_badfilter_rules(rules)
+        self.assertEqual(out, ["||evil.example^"])
+        self.assertEqual(removed, 4)
+
+    def test_prune_redundant_subdomains(self) -> None:
+        rules = [
+            "||sub.example.com^",
+            "||example.com^",
+            "||a.b.example.com^",
+            "||notexample.com^",
+            "||ads-*.other.com^",
+        ]
+        out, pruned = prune_redundant_subdomains(rules)
+        self.assertEqual(pruned, 2)
+        self.assertEqual(
+            out,
+            ["||example.com^", "||notexample.com^", "||ads-*.other.com^"],
+        )
+
+    def test_optimize_preserves_subdomains_of_excluded_parent(self) -> None:
+        rules = [
+            "||rsc.cdn77.org^",
+            "||1991482557.rsc.cdn77.org^",
+            "||Example.COM^",
+            "||example.com^",
+            "||sub.example.com^",
+            "://bad.scheme.com^",
+            "||disabled.com^",
+            "||disabled.com^$badfilter",
+        ]
+        out, stats = optimize_dns_rules(rules)
+        self.assertEqual(
+            out,
+            ["||1991482557.rsc.cdn77.org^", "||example.com^"],
+        )
+        self.assertEqual(stats["excluded"], 1)
+        self.assertEqual(stats["subdomains_pruned"], 1)
+        self.assertEqual(stats["invalid_removed"], 1)
+        self.assertEqual(stats["badfilter_removed"], 2)
+        self.assertEqual(stats["normalized_dupes_removed"], 1)
 
 
 class TestDedupeExact(unittest.TestCase):

@@ -1,22 +1,22 @@
 # my-filters
 
-Personal blocklists for AdGuard: one merged DNS list and one browser ad supplement. Rules are rebuilt from upstream sources; semantics are preserved with exact-match deduplication only.
+Personal blocklists for AdGuard: one merged DNS list (published on the single-commit `dist` branch) and one browser ad supplement (on `main`). Rules are rebuilt from upstream sources with DNS-level optimization and exact-match deduplication.
 
 **Personal use only.** Source lists keep their own licenses and redistribution terms; see [Licenses and attribution](#licenses-and-attribution).
 
 ## DNS filter vs ad filter
 
-| | DNS (`dns/filter.txt`) | Ad (`ad/filter.txt`) |
+| | DNS (`dist`: `dns/filter.txt`) | Ad (`main`: `ad/filter.txt`) |
 |---|---|---|
-| Use in | AdGuard DNS / DNS filtering | AdGuard for iOS, Safari, browser extension |
-| Role | Merged DNS block rules | **280blocker supplement** only (does not replace built-in lists) |
+| Use in | AdGuard Home / AdGuard DNS | AdGuard for iOS, Safari, browser extension |
+| Role | Merged DNS block rules (optimized) | **280blocker supplement** only (does not replace built-in lists) |
 | `@@` exceptions | **Excluded** (block-only collection) | **Kept** (full list semantics where upstream provides them) |
-| Dedup | Exact line match after trim | Same |
+| Optimization | `$badfilter` resolve, non-DNS strip, lowercase dedup, subdomain pruning | Exact line match after trim |
 
 Subscribe URLs:
 
 ```text
-https://raw.githubusercontent.com/baspis/my-filters/main/dns/filter.txt
+https://raw.githubusercontent.com/baspis/my-filters/dist/dns/filter.txt
 https://raw.githubusercontent.com/baspis/my-filters/main/ad/filter.txt
 https://yuki2718.github.io/adblock2/japanese/jpf-plus.txt
 ```
@@ -31,9 +31,10 @@ https://yuki2718.github.io/adblock2/japanese/jpf-plus.txt
 
 | Source | URL |
 |---|---|
-| AdGuard DNS filter (#15) | `https://filters.adtidy.org/extension/chromium/filters/15.txt` (fallback: [AdGuardSDNSFilter](https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt), [FiltersRegistry](https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_15_DnsFilter/filter.txt)) |
 | HaGeZi Multi PRO | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt` |
 | 280blocker domain_ag | `https://280blocker.net/files/280blocker_domain_ag_YYYYMM.txt` (UTC month) |
+
+HaGeZi Multi PRO already incorporates AdGuard DNS filter (#15) upstream with dead-domain and false-positive cleanup, so AdGuard #15 is not fetched separately.
 
 ### Ad (`build/build_ad.py`)
 
@@ -55,7 +56,8 @@ Invalid or empty responses are not written to cache. If all URLs fail and cache 
 
 ## Build behavior
 
-- **Dedup:** Only identical lines (after stripping leading/trailing whitespace) are removed. Different modifiers, paths, or letter case are kept. First occurrence wins.
+- **DNS optimization:** Resolves `$badfilter` pairs, drops non-DNS URL/path/port rules, lowercases simple `||domain^` rules, excludes `||rsc.cdn77.org^`, and then prunes redundant subdomains covered by remaining parent `||domain^` rules.
+- **Ad dedup:** Only identical lines (after stripping leading/trailing whitespace) are removed. Different modifiers, paths, or letter case are kept. First occurrence wins.
 - **DNS `@@` rules:** Dropped by design; count is logged. They must not silently disappear without documentation—see table above.
 - **Ad `@@` rules:** Kept if the current upstream provides them.
 - **Ad preprocessor directives:** `!#include`, `!#if`, and `!#endif` cause the build to fail instead of being silently stripped.
@@ -91,7 +93,7 @@ BUILD_ALLOW_RULE_DROP=1 python3 build/build_dns.py
 
 ## GitHub Actions
 
-- `build-filters.yml` — daily schedule + `workflow_dispatch`; runs tests, then builds; commits only when outputs change.
+- `build-filters.yml` — daily schedule + `workflow_dispatch`; runs tests, builds DNS & Ad lists, force-pushes `dns/filter.txt` to the single-commit `dist` branch (preventing `main` history bloat), and commits `ad/filter.txt` to `main` only when changed.
 - `test.yml` — tests on push/PR (read-only).
 
 ## Licenses and attribution
