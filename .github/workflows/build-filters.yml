@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: build-filters-${{ github.ref }}
-  cancel-progress: true
+  cancel-in-progress: true
 
 permissions:
   contents: write
